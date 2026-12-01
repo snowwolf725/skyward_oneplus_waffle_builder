@@ -1,6 +1,6 @@
 # Author:      SnowWolf725
 # Date:        2026/11/24
-# Description: Patch MTP
+# Description: Patch OTA
 diff --git a/crates/skyward-install/src/ota.rs b/crates/skyward-install/src/ota.rs
 index f0c31e8..1ea9472 100644
 --- a/crates/skyward-install/src/ota.rs

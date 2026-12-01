@@ -28,7 +28,35 @@ sources = ["vendor_boot", "vendor_dlkm", "vendor", "system_dlkm"]
 # The touchscreen: Goodix's Berlin driver (goodix,gt9916S in the dtbo),
 # behind OnePlus's touch layer. The NFC controller carries the embedded
 # secure element the weaver reaches.
-load = ["oplus_bsp_tp_hbp_goodix_gt99x6", "goodix_ts", "nxp-nci"]
+# machine_dlkm brings the sound card up with its whole dependency chain
+# (spf_core, gpr, adsp_loader, wcd/wsa/lpass/swr, oplus_audio_extend).
+# q6_dlkm is NOT in that chain but is what GPR checks for "q6 state"; it and
+# the audio packet / codec macros must be in place before the ADSP service
+# below starts, or GPR misses the subsys-up notification and APM stays down.
+# frpc-adsprpc (the name has a hyphen, not the underscore modules.alias uses)
+# is the fastrpc driver: it creates /dev/adsprpc-smd and registers the lpass
+# restart notifiers the audio PD daemon needs. It is not in modules.load, so
+# without it here there is no fastrpc device at all and audioadsprpcd cannot
+# talk to the DSP.
+# pinctrl_lpi_dlkm provides the LPASS LPI gpio controller the DT's
+# qcom,lpi-gpios points at. Without it msm_cdc_pinctrl cannot build the tx/rx
+# swr pin data, lpass_cdc_va_macro_probe fails with "failed to get swr pin
+# state", the tx/rx macros keep deferring and the machine driver never
+# registers the sound card, even with ADSP, audio_pd and APM all up.
+# wcd939x_slave_dlkm is the soundwire slave the wcd939x codec binds to, and
+# oplus_audio_tfa98xx_v6 registers the tfa98xx DAIs the machine driver's
+# extension wants for its external speaker backend.
+# The machine driver's dailink table also names backends that live outside
+# the codec chain: the haptics on the soundwire bus, the hdmi/dp codec the
+# display brings, the stub codec, and the bluetooth slim dais. snd_soc binds
+# a dailink by DAI name, so a missing one makes msm_asoc_machine_probe return
+# -EPROBE_DEFER and no card is ever registered; with all of them loaded the
+# probe completes and /dev/snd gets controlC0 and the pcm devices.
+# rfkill comes from system_dlkm and btpower (which bt_fm_slim needs) takes
+# symbols from it, but the vendor modules.dep does not name it as a
+# dependency, so it has to be asked for here. Left out, btpower fails with
+# "Unknown symbol rfkill_alloc" and bring_up stops before any service runs.
+load = ["pinctrl_lpi_dlkm", "oplus_bsp_tp_hbp_goodix_gt99x6", "goodix_ts", "nxp-nci", "q6_dlkm", "audio_pkt_dlkm", "lpass_cdc_tx_macro_dlkm", "lpass_cdc_va_macro_dlkm", "lpass_cdc_wsa2_macro_dlkm", "lpass_cdc_wsa_macro_dlkm", "wcd939x_slave_dlkm", "oplus_audio_tfa98xx_v6", "swr_haptics_dlkm", "stub_dlkm", "hdmi_dlkm", "rfkill", "bt_fm_slim", "machine_dlkm", "frpc-adsprpc"]
 
 # The modem partition holds the WLAN chip's firmware, which the phone
 # mounts at /vendor/firmware_mnt and its own recovery leaves unmounted.
@@ -40,12 +68,89 @@ partition = "modem"
 [partitions]
 mounted = ["persist"]
 
+# frpc-adsprpc makes this node 0600 root:root as it loads. The phone's
+# ueventd would hand it over at 0664, but recovery's ueventd does not, so
+# audioadsprpcd running as media cannot open it and audio_pd stays down.
+[[owners]]
+user = "media"
+group = "media"
+mode = 0o664
+paths = ["/dev/adsprpc-smd"]
+
+# audioadsprpcd asks for domain 0, which needs the secure device. It is
+# left 0600 root:root here as well; the phone's ueventd gives it 0644.
+[[owners]]
+user = "media"
+group = "media"
+mode = 0o644
+paths = ["/dev/adsprpc-smd-secure"]
+
+# The audio PD daemon is the fastrpc client that opens the DSP's audio
+# compute sessions. The phone starts it at early-init, before ADSP comes up.
+# It is a long-running service, so it stays resident and reconnects when the
+# DSP restarts. Start it before the ADSP service below.
+[[service]]
+path = "/vendor/bin/audioadsprpcd"
+args = ["audiopd"]
+libraries = ["/vendor/lib64", "/system/lib64"]
+# The phone runs this daemon as media:media; mirror that identity in recovery.
+user = "media"
+groups = ["media"]
+
+# Protection domain service registry. ADSP's audio user PD is only marked up,
+# and only then does PDR deliver the indication GPR waits for, if the DSP can
+# ask someone for the domain list in the .jsn files. On the phone that someone
+# is pd-mapper, which init.target.rc starts just before it writes
+# boot_adsp/boot. Recovery had no equivalent, so audio_pd never came up even
+# with ADSP running, fastrpc connected and audioadsprpcd resident: the QMI
+# servreg notification fastrpc_pdr_cb waits for was never sent, gpr kept
+# reporting "q6 state is down" and APM stayed down, leaving /dev/snd with the
+# timer alone. It reads /vendor/firmware_mnt/image/adspua.jsn, which
+# [firmware] above already mounts.
+[[service]]
+path = "/vendor/bin/pd-mapper"
+libraries = ["/vendor/lib64", "/system/lib64"]
+user = "system"
+groups = ["system"]
+
+# pd-mapper registers its QMI service asynchronously; let the registration
+# land before the DSP boots and asks for the list.
+[[service]]
+path = "/system/bin/sh"
+args = ["-c", "sleep 1"]
+oneshot = true
+user = "root"
+groups = ["root"]
+
+# The kernel's direct firmware load succeeds while SELinux is permissive,
+# so q6v5_pas skips the sysfs fallback that fetches adsp_dtb.mdt/b01/b02.
+# ADSP then boots on adsp.mdt alone, audio_pd never comes up, and APM stays
+# down. The phone's own enforcing boot takes that fallback. Be enforcing
+# only across the load, then go back to permissive for the recovery UI.
+[[service]]
+path = "/system/bin/sh"
+args = ["-c", "echo 1 > /sys/fs/selinux/enforce"]
+oneshot = true
+user = "root"
+groups = ["root"]
+
 # The battery gauge and the charging screen run on ADSP; start it, but
 # leave MSS (the cellular modem) offline: starting MSS wedges this kernel's
 # modem watchdog. ADSP alone gives the battery icon its reading.
+# Use boot_adsp/boot, not remoteproc/state: writing boot runs adsp-loader's
+# adsp_load_fw, which selects the adsp_dtb.mdt audio firmware before power-up.
+# A bare remoteproc start loads only adsp.mdt; then q6v5_pas never fetches the
+# adsp_dtb segments, GPR never sees Q6 come up, and APM stays down forever.
 [[service]]
 path = "/system/bin/sh"
-args = ["-c", "for r in /sys/class/remoteproc/remoteproc*; do [ -e \"$r/name\" ] || continue; case \"$(cat \"$r/name\")\" in *adsp*) [ \"$(cat \"$r/state\")\" = running ] || echo start > \"$r/state\";; esac; done"]
+args = ["-c", "echo 1 > /sys/kernel/boot_adsp/boot"]
+oneshot = true
+user = "root"
+groups = ["root"]
+
+[[service]]
+path = "/system/bin/sh"
+args = ["-c", "sleep 1; echo 0 > /sys/fs/selinux/enforce"]
 oneshot = true
 user = "root"
 groups = ["root"]
