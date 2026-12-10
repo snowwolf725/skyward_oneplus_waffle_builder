@@ -3,6 +3,8 @@ From: SnowWolf725 <snowwolf725@gmail.com>
 Date: Wed, 9 Dec 2026 16:05:18 +0800
 Subject: [PATCH] Patch WLan
 
+Author:      SorasakiHinaHusband
+
 ---
  crates/skyward-net/src/iface.rs |  4 +++
  crates/skyward/src/main.rs      | 17 +++++++++++++

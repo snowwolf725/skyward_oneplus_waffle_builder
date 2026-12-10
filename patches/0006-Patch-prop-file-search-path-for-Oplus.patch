@@ -3,6 +3,8 @@ From: SnowWolf725 <snowwolf725@gmail.com>
 Date: Wed, 9 Dec 2026 16:02:40 +0800
 Subject: [PATCH] Patch prop file search path for Oplus
 
+Author:      SorasakiHinaHusband
+
 ---
  crates/skyward-info/src/lib.rs | 8 ++++++--
  1 file changed, 6 insertions(+), 2 deletions(-)

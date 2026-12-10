@@ -3,6 +3,8 @@ From: SnowWolf725 <snowwolf725@gmail.com>
 Date: Wed, 9 Dec 2026 15:30:32 +0800
 Subject: [PATCH] Patch Oneplus
 
+Author:      SorasakiHinaHusband
+
 ---
  crates/skyward-config/src/lib.rs      | 39 +++++++++++++++++
  crates/skyward-crypto/src/data.rs     |  9 +++-
