@@ -1,0 +1,66 @@
+From 52db738df5b7ba1050f60c99c36d8cb5cd0429c0 Mon Sep 17 00:00:00 2001
+From: SnowWolf725 <snowwolf725@gmail.com>
+Date: Sat, 12 Dec 2026 16:04:37 +0800
+Subject: [PATCH] Patch sound for OP12
+
+---
+ crates/skyward-config/src/lib.rs      | 6 ++++++
+ crates/skyward-programs/src/naming.rs | 1 +
+ crates/skyward-programs/src/secure.rs | 5 ++++-
+ 3 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/crates/skyward-config/src/lib.rs b/crates/skyward-config/src/lib.rs
+index 03032de..b027261 100644
+--- a/crates/skyward-config/src/lib.rs
++++ b/crates/skyward-config/src/lib.rs
+@@ -456,6 +456,12 @@ pub struct Service {
+     /// names it: it keeps these alone, through its change of user.
+     #[serde(default)]
+     pub capabilities: Vec<String>,
++    /// What init sets in the program's environment, as its setenv line
++    /// does. A recovery runs none of init's scripts, so a program that
++    /// needs a variable of its own, such as the folders the DSP daemon
++    /// looks for its modules in, gets it from here.
++    #[serde(default)]
++    pub environment: HashMap<String, String>,
+ }
+ 
+ /// The kernel's capabilities, by the names init's capabilities lines give
+diff --git a/crates/skyward-programs/src/naming.rs b/crates/skyward-programs/src/naming.rs
+index 30542fc..172f0e2 100644
+--- a/crates/skyward-programs/src/naming.rs
++++ b/crates/skyward-programs/src/naming.rs
+@@ -116,6 +116,7 @@ fn run(phone: &Phone, command: &[String]) -> Result<Started> {
+         user: as_whom.get(1).cloned(),
+         groups: as_whom.iter().skip(2).cloned().collect(),
+         capabilities: Vec::new(),
++        environment: Default::default(),
+     };
+     Ok(Started::from(service))
+ }
+diff --git a/crates/skyward-programs/src/secure.rs b/crates/skyward-programs/src/secure.rs
+index ef5916c..1eee5a3 100644
+--- a/crates/skyward-programs/src/secure.rs
++++ b/crates/skyward-programs/src/secure.rs
+@@ -142,7 +142,9 @@ pub struct Started {
+ impl From<Service> for Started {
+     /// A program init gives nothing besides what `service` says.
+     fn from(service: Service) -> Started {
+-        Started { service, sockets: Vec::new(), environment: Vec::new(), anew: false }
++        let mut environment: Vec<(String, String)> = service.environment.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
++        environment.sort();
++        Started { service, sockets: Vec::new(), environment, anew: false }
+     }
+ }
+ 
+@@ -425,6 +427,7 @@ fn started(phone: &Phone, program: &Program, ready: Ready, registers: Vec<String
+         user: program.user.clone(),
+         groups: program.groups.clone(),
+         capabilities: program.capabilities.clone().unwrap_or_default(),
++        environment: Default::default(),
+     };
+     Started { service, sockets: program.sockets.clone(), environment: program.environment.clone(), anew: false }
+ }
+-- 
+2.43.0
+

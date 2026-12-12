@@ -64,9 +64,13 @@ load = ["pinctrl_lpi_dlkm", "oplus_bsp_tp_hbp_goodix_gt99x6", "goodix_ts", "nxp-
 partition = "modem"
 
 # The persist partition, which the phone mounts at /mnt/vendor/persist and
-# which the secure world and the WLAN driver read.
+# which the secure world and the WLAN driver read, and the dsp partition,
+# which the phone mounts at /vendor/dsp. Its ADSP audio compute modules are
+# opened from the host by audioadsprpcd through ADSP_LIBRARY_PATH; without
+# the partition /vendor/dsp/adsp is empty, the DSP's dynamic module load
+# fails and the audio graph manager cannot start.
 [partitions]
-mounted = ["persist"]
+mounted = ["persist", "dsp"]
 
 # frpc-adsprpc makes this node 0600 root:root as it loads. The phone's
 # ueventd would hand it over at 0664, but recovery's ueventd does not, so
@@ -85,6 +89,16 @@ group = "media"
 mode = 0o644
 paths = ["/dev/adsprpc-smd-secure"]
 
+# The kernel's switch that tells whether the sound card is up. The phone's
+# android.hardware.audio.service_64.rc chowns it to media:audio on boot;
+# AGM opens it read-write as system, and a recovery that leaves it
+# root:root 0660 makes AGM retry forever without registering its service.
+[[owners]]
+user = "media"
+group = "audio"
+mode = 0o660
+paths = ["/sys/kernel/snd_card/card_state"]
+
 # The audio PD daemon is the fastrpc client that opens the DSP's audio
 # compute sessions. The phone starts it at early-init, before ADSP comes up.
 # It is a long-running service, so it stays resident and reconnects when the
@@ -96,6 +110,11 @@ libraries = ["/vendor/lib64", "/system/lib64"]
 # The phone runs this daemon as media:media; mirror that identity in recovery.
 user = "media"
 groups = ["media"]
+# The phone's init sets this on the daemon's line; the DSP asks the host
+# for its bootup dynamic modules through it. /vendor/dsp is mounted by
+# [partitions] above, /odm/lib/rfsa/adsp and /vendor/lib/rfsa/adsp carry
+# the rest. Without it gsl_init fails and no audio graph can be opened.
+environment = { ADSP_LIBRARY_PATH = ";/system/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/dsp;/vendor/dsp;/odm/lib/rfsa/adsp;/vendor/lib/rfsa/adsp" }
 
 # Protection domain service registry. ADSP's audio user PD is only marked up,
 # and only then does PDR deliver the indication GPR waits for, if the DSP can
@@ -112,6 +131,25 @@ path = "/vendor/bin/pd-mapper"
 libraries = ["/vendor/lib64", "/system/lib64"]
 user = "system"
 groups = ["system"]
+
+# hwservicemanager hosts the HIDL hwbinder service manager. The QTI audio
+# stack (AudioReach AGM/PAL) registers IAGM/default and IPAL/default here;
+# without it, adev_open() blocks forever waiting for a binder target and
+# palplay cannot open a stream. The binary's ELF interpreter is
+# /system/bin/bootstrap/linker64, which the recovery ramdisk lacks, so make
+# that a symlink to the ramdisk linker before starting it. The installed
+# system's own bootstrap linker is incompatible and segfaults.
+[[service]]
+path = "/system/bin/sh"
+args = ["-c", "mkdir -p /system/bin/bootstrap; ln -sf /system/bin/linker64 /system/bin/bootstrap/linker64"]
+oneshot = true
+user = "root"
+groups = ["root"]
+
+[[service]]
+path = "/system/bin/hwservicemanager"
+user = "root"
+groups = ["root"]
 
 # pd-mapper registers its QMI service asynchronously; let the registration
 # land before the DSP boots and asks for the list.
@@ -148,12 +186,38 @@ oneshot = true
 user = "root"
 groups = ["root"]
 
+# init.qcom.rc chowns /sys/kernel/aud_dev/state to media:audio once the
+# system has booted. libagm opens it read-write; left root:root it caches
+# an invalid handle. The node only exists after machine_dlkm probes, which
+# is after the ADSP service above, so this must be a oneshot here rather
+# than an [[owners]] entry (hand_over waits 5s for every owner path and
+# aborts the whole bring-up). The trailing : keeps the oneshot successful.
 [[service]]
 path = "/system/bin/sh"
-args = ["-c", "sleep 1; echo 0 > /sys/fs/selinux/enforce"]
+args = ["-c", "sleep 1; echo 0 > /sys/fs/selinux/enforce; i=0; while [ ! -e /sys/kernel/aud_dev/state ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done; chown media:audio /sys/kernel/aud_dev/state 2>/dev/null; chmod 660 /sys/kernel/aud_dev/state 2>/dev/null; :"]
 oneshot = true
 user = "root"
 groups = ["root"]
+
+# OnePlus's performance HAL. AGM looks this AIDL service up on every stream
+# write through OplusAudioUx::setAudioHalSchedToUx; when it is absent each
+# binder lookup waits five seconds, so a 4096-byte buffer takes about 20s
+# and the session never leaves state 0. The phone starts it from
+# odm/etc/init/vendor-oplus-hardware-performance-V1-service.rc as root.
+# Its libbinder_ndk.so calls android::IBinder::withLock, which only the
+# installed system's libbinder.so has: that folder must come first.
+[[service]]
+path = "/odm/bin/hw/vendor-oplus-hardware-performance-V1-service"
+libraries = [
+    "/system/lib64",
+    "/mnt/system/system/lib64",
+    "/odm/lib64",
+    "/vendor/lib64",
+    "/vendor/lib64/hw",
+    "/apex/com.android.vndk.v34/lib64",
+]
+user = "root"
+groups = ["root", "system", "readproc"]
 
 # What the phone's own init runs once the system has finished starting, as
 # kernel-post-boot in /vendor/etc/init/hw/init.qti.kernel.rc. The kernel
